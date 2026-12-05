@@ -44,6 +44,7 @@ LAYER_H = 0.25
 PITCH = 1.5
 W_MIN = 0.33
 W_MAX = 0.80
+SIGMA_W_MAX = 0.20  # must match sim_core.SIGMA_W_MAX
 
 # Maximum cantilever extension at a bar's END past its last support crossing.
 # 0.95 mm lets a bar cleanly cross the next half-pitch (0.75 mm) grid line
@@ -68,7 +69,7 @@ def e_per_mm(width: float, height: float) -> float:
     return area / FILAMENT_AREA
 
 
-def eval_width(px: float, py: float, zc_m: float, c_cpu: torch.Tensor) -> float:
+def eval_width(px: float, py: float, zc_m: float, c_cpu: torch.Tensor, sigma_min: float = 0.0) -> float:
     rn = (math.hypot(px, py) / R_MAX) * 2.0 - 1.0
     zn = ((zc_m - Z_MIN) / (Z_MAX - Z_MIN)) * 2.0 - 1.0
     sv = float(
@@ -79,7 +80,8 @@ def eval_width(px: float, py: float, zc_m: float, c_cpu: torch.Tensor) -> float:
             align_corners=True,
         ).item()
     )
-    frac = min(1.0, max(0.0, sv / 0.20))
+    denom = max(1e-6, SIGMA_W_MAX - sigma_min)
+    frac = min(1.0, max(0.0, (sv - sigma_min) / denom))
     return W_MIN + frac * (W_MAX - W_MIN)
 
 
@@ -233,7 +235,9 @@ class GCodeWriter:
 def main():
     root = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(root, "results", "overnight_foam_ckpt.json")) as f:
-        best_ctrl = np.array(json.load(f)["best_ctrl"], dtype=np.float32)
+        ck = json.load(f)
+    sigma_min = float(ck.get("sigma_min", 0.0))
+    best_ctrl = np.array(ck["best_ctrl"], dtype=np.float32)
     c_cpu = torch.from_numpy(best_ctrl).view(1, 1, best_ctrl.shape[0], best_ctrl.shape[1])
 
     layer_zs: list[tuple[float, float]] = [(FIRST_LAYER_H, FIRST_LAYER_H)]
@@ -250,6 +254,7 @@ def main():
     g.emit("; Direct G-code for B&K 1\" Overnight Optimized Graded Acoustic Grating")
     g.emit(f"; Target: Prusa i3 MK3S/MK3S+ (0.4 mm nozzle, Prusament PETG, {len(layer_zs)} layers)")
     g.emit(f"; Support-aware: every bar starts on previous-layer support; ends cantilever <= {MAX_CANTILEVER:.2f} mm")
+    g.emit(f"; Width mapping: sigma in [{sigma_min:g}, {SIGMA_W_MAX:g}] -> [{W_MIN:.2f}, {W_MAX:.2f}] mm")
     g.emit("M201 X1000 Y1000 Z200 E5000 ; sets maximum accelerations, mm/sec^2")
     g.emit("M203 X200 Y200 Z12 E120 ; sets maximum feedrates, mm/sec")
     g.emit("M204 S1250 T1250 ; sets acceleration (S) and retract acceleration (T)")
@@ -459,7 +464,7 @@ def main():
             for j in range(n_sub):
                 sm = 0.5 * (s_pts[j] + s_pts[j + 1])
                 px_m, py_m = (sm, co) if is_x else (co, sm)
-                wv = eval_width(px_m, py_m, zc_m, c_cpu)
+                wv = eval_width(px_m, py_m, zc_m, c_cpu, sigma_min=sigma_min)
                 if k == 0:
                     wv = max(wv, 0.42)
                 xn, yn = (BED_CX + s_pts[j + 1], BED_CY + co) if is_x else (BED_CX + co, BED_CY + s_pts[j + 1])

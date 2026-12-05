@@ -11,6 +11,20 @@ C0 = 343.0        # speed of sound in air (m/s, 20 C)
 R_MIC_MM = 11.885 # B&K 1" Type 4144 / 4145 outer radius (23.77 mm OD)
 R_DIAPH_MM = 9.30 # active diaphragm radius (~18.6 mm diameter)
 
+# Printed attachment & bore sleeve geometry (shared with generate_gcode.py)
+R_BORE_IN_MM = 12.00
+BORE_WALL_W_MM = 0.45
+R_BORE_OUT_MM = R_BORE_IN_MM + 2.0 * BORE_WALL_W_MM  # 12.90 mm (2-perimeter sleeve)
+R_MAX_MM = 28.0
+Z_MIN_MM = -24.0
+Z_MAX_MM = 30.0
+
+# Default FDTD damping floor for the minimum-density printed support lattice
+# (0.33 mm bars on 1.5 mm pitch; flow resistivity ~8 kPa*s/m^2, ~0.087 dB/mm at DX=0.4 mm).
+SIGMA_MIN_DEFAULT = 0.002
+SIGMA_MAX = 0.30
+SIGMA_W_MAX = 0.20  # sigma value mapped to W_MAX in generate_gcode.py
+
 
 @triton.jit
 def fdtd_step_kernel(

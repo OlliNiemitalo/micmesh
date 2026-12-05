@@ -6,12 +6,12 @@
 
 ![Wave-slice animation: Bare 1" vs. Optimized Graded Foam](./figures/overnight_foam_wave_animation.gif)
 
-A bare 1" pressure microphone (`Type 4144`) exhibits $+8\text{--}9\,\mathrm{dB}$ on-axis pressure doubling and $16\text{--}26\,\mathrm{dB}$ front-hemisphere directional spread across $0.5\text{--}20\,\mathrm{kHz}$. Using a reciprocal 3-D GPU FDTD solver (`0.4 mm` grid, $42.9\,\mathrm{PPW}$ at $20\,\mathrm{kHz}$, Helmholtz–Kirchhoff far-field extrapolation, semi-infinite microphone body), we blindly optimized an $8 \times 10$ rotationally symmetric $(r, z)$ foam-density grid inside a **support-free upside-down-printable $45^\circ$-flared envelope** ($10{,}250$ GPU evaluations):
+A bare 1" pressure microphone (`Type 4144`) exhibits $+8\text{--}9\,\mathrm{dB}$ on-axis pressure doubling and $16\text{--}26\,\mathrm{dB}$ front-hemisphere directional spread across $0.5\text{--}20\,\mathrm{kHz}$. Using a reciprocal 3-D GPU FDTD solver (`0.4 mm` grid, $42.9\,\mathrm{PPW}$ at $20\,\mathrm{kHz}$, Helmholtz–Kirchhoff far-field extrapolation, semi-infinite microphone body + printed bore sleeve), we optimized an $8 \times 10$ rotationally symmetric $(r, z)$ foam-density grid inside a **support-free upside-down-printable $45^\circ$-flared envelope** with a minimum support-lattice damping floor ($\sigma_{\min} = 0.002$, $10{,}300$ GPU evaluations):
 
-- **Front-hemisphere ($-90^\circ\dots +90^\circ$) performance (`Type 4144`):**
-  - Max directional spread ($\le 15\,\mathrm{kHz}$): $15.98\,\mathrm{dB}$ (bare) $\to$ **$9.15\,\mathrm{dB}$**
-  - Max directional spread ($\le 20\,\mathrm{kHz}$): $26.35\,\mathrm{dB}$ (bare) $\to$ **$14.34\,\mathrm{dB}$**
-  - Weighted objective: $14.94 \to \mathbf{10.11}$
+- **Front-hemisphere ($-90^\circ\dots +90^\circ$) performance (`Type 4144`, evaluated in $400\times 400\times 460$ / $160\times 160\times 184\,\mathrm{mm}$ box):**
+  - Max directional spread ($\le 15\,\mathrm{kHz}$): $17.61\,\mathrm{dB}$ (bare) $\to$ **$10.87\,\mathrm{dB}$**
+  - Max directional spread ($\le 20\,\mathrm{kHz}$): $24.41\,\mathrm{dB}$ (bare) $\to$ **$16.87\,\mathrm{dB}$**
+  - Weighted objective: $15.07 \to \mathbf{10.80}$
 - **Direct G-code generation (`generate_gcode.py`):** Converts the optimized density field directly into **Original Prusa i3 MK3S/MK3S+ (Prusament PETG, `0.4 mm` nozzle)** G-code with:
   - $0.20\,\mathrm{mm}$ first layer + $0.25\,\mathrm{mm}$ alternating $x$/$y$ layers (`216` layers, `54.0 mm` tall),
   - Axis-centered staggered half-pitch ($1.5\,\mathrm{mm}$) grid lines with continuous variable extrusion width (`0.33–0.80 mm`),
@@ -65,8 +65,13 @@ python render_animation.py
 # Compare Bare 1" vs. B&K UA 0055 vs. Graded Foam (CUDA GPU):
 python compare_ua0055.py
 
-# Resume or run a new GPU optimization (CUDA GPU):
+# Re-evaluate saved checkpoint and regenerate overnight_foam_best.png in the larger 400x400x460 box (CUDA GPU):
+python overnight_foam_opt.py --eval-only --large-box
+
+# Resume or run a new GPU optimization (CUDA GPU; defaults to sigma_min=0.002 and includes the bore sleeve):
 python overnight_foam_opt.py --hours 8.0 --resume
+# Override the minimum support-lattice damping floor or disable the bore sleeve:
+python overnight_foam_opt.py --hours 8.0 --sigma-min 0.002
 ```
 
 ## License

@@ -29,13 +29,16 @@ DX = 0.0004      # 0.4 mm -> 42.9 PPW at 20 kHz
 DX_MM = 0.4
 NU = 0.50
 DT = NU * DX / sc.C0
-NX, NY, NZ = 280, 280, 320  # 112 mm x 112 mm x 128 mm
+NX, NY, NZ = 280, 280, 320  # 112 mm x 112 mm x 128 mm (fast optimization box)
 CX, CY, Z_DIAPH = NX // 2, NY // 2, NZ // 2 - 10
+LARGE_NX, LARGE_NY, LARGE_NZ = 400, 400, 460  # 160 mm x 160 mm x 184 mm (final figure box)
 
 
 def save_progress_plot(
     foam_2d: np.ndarray,
     solid_mic_2d: np.ndarray,
+    solid_bore_2d: np.ndarray,
+    env_2d: np.ndarray,
     x_m: np.ndarray,
     z_m: np.ndarray,
     freqs: np.ndarray,
@@ -46,19 +49,26 @@ def save_progress_plot(
     best_m: dict,
     history: list[float],
     out_path: str,
+    sigma_min: float = 0.0,
+    cx: int = CX,
+    z_diaph: int = Z_DIAPH,
 ):
     fk = freqs / 1000.0
     fig, axes = plt.subplots(1, 4, figsize=(17.0, 4.2), dpi=150)
 
     # 1. Foam density map
-    xs, xe = CX - 80, CX + 81
-    zs, ze = Z_DIAPH - 70, Z_DIAPH + 85
+    xs, xe = cx - 80, cx + 81
+    zs, ze = z_diaph - 70, z_diaph + 85
     xm, zm = x_m[xs:xe], z_m[zs:ze]
-    im = axes[0].imshow(foam_2d[zs:ze, xs:xe], origin="lower", extent=[xm[0], xm[-1], zm[0], zm[-1]], cmap="YlGn", vmin=0.0, vmax=0.30, aspect="equal")
+    im = axes[0].imshow(foam_2d[zs:ze, xs:xe], origin="lower", extent=[xm[0], xm[-1], zm[0], zm[-1]], cmap="YlGn", vmin=0.0, vmax=sc.SIGMA_MAX, aspect="equal")
+    axes[0].contour(xm, zm, env_2d[zs:ze, xs:xe].astype(float), levels=[0.5], colors=["#2c7fb8"], linewidths=0.9, linestyles="--")
+    if np.any(solid_bore_2d[zs:ze, xs:xe]):
+        axes[0].contourf(xm, zm, solid_bore_2d[zs:ze, xs:xe].astype(float), levels=[0.5, 1.5], colors=["#6c757d"])
     axes[0].contourf(xm, zm, solid_mic_2d[zs:ze, xs:xe].astype(float), levels=[0.5, 1.5], colors=["#3a3d45"])
     axes[0].plot([-9.3, 9.3], [0.0, 0.0], color="#d62728", lw=2.2)
     plt.colorbar(im, ax=axes[0], fraction=0.046, pad=0.04, label=r"$\sigma(r,z)$")
-    axes[0].set_title("Optimized 45°-Flared Foam Block", fontsize=10, fontweight="bold")
+    ttl_suffix = f" ($\\sigma_{{\\min}}={sigma_min:g}$)" if sigma_min > 0.0 else ""
+    axes[0].set_title(f"Optimized 45°-Flared Foam{ttl_suffix}", fontsize=10, fontweight="bold")
     axes[0].set_xlabel("x (mm)"); axes[0].set_ylabel("z (mm)")
 
     # 2. Frequency response
@@ -91,24 +101,56 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hours", type=float, default=8.0, help="Max wall-clock hours")
     ap.add_argument("--max-evals", type=int, default=100000, help="Max evaluations")
-    ap.add_argument("--resume", action="store_true", help="Resume from .tmp/overnight_foam_ckpt.json")
+    ap.add_argument("--resume", action="store_true", help="Resume from results/overnight_foam_ckpt.json")
+    ap.add_argument(
+        "--sigma-min",
+        type=float,
+        default=sc.SIGMA_MIN_DEFAULT,
+        help="Minimum FDTD damping sigma inside the support envelope (default: %(default)s)",
+    )
+    ap.add_argument(
+        "--no-bore-sleeve",
+        action="store_true",
+        help="Exclude the printed 12.00..12.90 mm bore sleeve from the foam solid mask",
+    )
+    ap.add_argument(
+        "--large-box",
+        action="store_true",
+        help="Use larger 400x400x460 (160x160x184 mm) FDTD box for cleaner final-figure simulation",
+    )
+    ap.add_argument(
+        "--eval-only",
+        action="store_true",
+        help="Evaluate saved checkpoint and regenerate overnight_foam_best.png without optimizing",
+    )
     args = ap.parse_args()
+    if not (0.0 <= args.sigma_min <= sc.SIGMA_MAX):
+        ap.error(f"--sigma-min must be in [0.0, {sc.SIGMA_MAX}], got {args.sigma_min}")
+    sigma_min = float(args.sigma_min)
+    include_bore_sleeve = not args.no_bore_sleeve
 
     rng = np.random.default_rng(20261116)
     device = torch.device("cuda")
-    pad_s, pad_k, n_steps = 44, 50, 1500
+    if args.large_box:
+        nx, ny, nz = LARGE_NX, LARGE_NY, LARGE_NZ
+        pad_s, pad_k, n_steps = 60, 68, 2000
+    else:
+        nx, ny, nz = NX, NY, NZ
+        pad_s, pad_k, n_steps = 44, 50, 1500
+    cx, cy, z_diaph = nx // 2, ny // 2, nz // 2 - 10
+    print(f"FDTD box: {nx}x{ny}x{nz} ({nx*DX_MM:.0f}x{ny*DX_MM:.0f}x{nz*DX_MM:.0f} mm), pad_s={pad_s}, pad_k={pad_k}, steps={n_steps}", flush=True)
 
-    x_t = torch.arange(NX, device=device, dtype=torch.float32)
-    y_t = torch.arange(NY, device=device, dtype=torch.float32)
-    z_t = torch.arange(NZ, device=device, dtype=torch.float32)
+    x_t = torch.arange(nx, device=device, dtype=torch.float32)
+    y_t = torch.arange(ny, device=device, dtype=torch.float32)
+    z_t = torch.arange(nz, device=device, dtype=torch.float32)
     def _d(c, N):
         return torch.maximum(torch.clamp((pad_s - c) / pad_s, min=0.0), torch.clamp((c - (N - 1 - pad_s)) / pad_s, min=0.0))
-    r_sp = torch.sqrt(_d(x_t, NX)[:, None, None] ** 2 + _d(y_t, NY)[None, :, None] ** 2 + _d(z_t, NZ)[None, None, :] ** 2)
+    r_sp = torch.sqrt(_d(x_t, nx)[:, None, None] ** 2 + _d(y_t, ny)[None, :, None] ** 2 + _d(z_t, nz)[None, None, :] ** 2)
     sponge_base = (0.25 * (r_sp ** 3)).contiguous()
 
-    x0, x1 = pad_k, NX - 1 - pad_k
-    y0, y1 = pad_k, NY - 1 - pad_k
-    z0, z1 = pad_k, NZ - 1 - pad_k
+    x0, x1 = pad_k, nx - 1 - pad_k
+    y0, y1 = pad_k, ny - 1 - pad_k
+    z0, z1 = pad_k, nz - 1 - pad_k
     pts, nrms = [], []
     for axis, val, nrm in [
         (0, x0, [-1, 0, 0]), (0, x1, [1, 0, 0]),
@@ -128,9 +170,9 @@ def main():
         nrms.append(np.tile(nrm, (p.shape[0], 1)))
 
     pts_np, nrms_np = np.concatenate(pts, 0), np.concatenate(nrms, 0)
-    y_phys = np.stack([(pts_np[:, 0] - CX) * DX, (pts_np[:, 1] - CY) * DX, (pts_np[:, 2] - Z_DIAPH) * DX], 1)
-    idx_flat = torch.from_numpy(pts_np[:, 0] * (NY * NZ) + pts_np[:, 1] * NZ + pts_np[:, 2]).to(device)
-    n_step = nrms_np[:, 0].astype(np.int64) * (NY * NZ) + nrms_np[:, 1].astype(np.int64) * NZ + nrms_np[:, 2].astype(np.int64)
+    y_phys = np.stack([(pts_np[:, 0] - cx) * DX, (pts_np[:, 1] - cy) * DX, (pts_np[:, 2] - z_diaph) * DX], 1)
+    idx_flat = torch.from_numpy(pts_np[:, 0] * (ny * nz) + pts_np[:, 1] * nz + pts_np[:, 2]).to(device)
+    n_step = nrms_np[:, 0].astype(np.int64) * (ny * nz) + nrms_np[:, 1].astype(np.int64) * nz + nrms_np[:, 2].astype(np.int64)
     idx_out = torch.from_numpy(idx_flat.cpu().numpy() + n_step).to(device)
     idx_in = torch.from_numpy(idx_flat.cpu().numpy() - n_step).to(device)
     y_phys_t = torch.from_numpy(y_phys.astype(np.float32)).to(device)
@@ -140,9 +182,9 @@ def main():
     thetas = np.array([0.0, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0])
 
     def sim_run(air_t, src_t, sponge_t):
-        p_prev = torch.zeros((NX, NY, NZ), device=device, dtype=torch.float32)
-        p_curr = torch.zeros((NX, NY, NZ), device=device, dtype=torch.float32)
-        p_next = torch.zeros((NX, NY, NZ), device=device, dtype=torch.float32)
+        p_prev = torch.zeros((nx, ny, nz), device=device, dtype=torch.float32)
+        p_curr = torch.zeros((nx, ny, nz), device=device, dtype=torch.float32)
+        p_next = torch.zeros((nx, ny, nz), device=device, dtype=torch.float32)
         t = np.arange(n_steps) * DT
         pulse = np.exp(-0.5 * ((t - 60 * DT) / (16 * DT)) ** 2)
         pulse_t = torch.from_numpy(pulse.astype(np.float32)).to(device)
@@ -152,7 +194,7 @@ def main():
         p_hat = torch.zeros((len(freqs), idx_flat.numel()), device=device, dtype=torch.complex64)
         dn_hat = torch.zeros_like(p_hat)
         for n in range(n_steps):
-            sc.fdtd_step_kernel[(NX, NY)](p_curr, p_prev, p_next, air_t, sponge_t, NX, NY, NZ, float(NU ** 2), BLOCK_Z=512)
+            sc.fdtd_step_kernel[(nx, ny)](p_curr, p_prev, p_next, air_t, sponge_t, nx, ny, nz, float(NU ** 2), BLOCK_Z=512)
             if abs(float(pulse[n])) > 1e-7:
                 p_next.view(-1)[src_idx] += pulse_t[n]
             p_prev, p_curr, p_next = p_curr, p_next, p_prev
@@ -172,14 +214,14 @@ def main():
         ps = np.sum(pulse[None, :] * np.exp(1j * omega[:, None] * t[None, :]), 1)
         return out.cpu().numpy() / ps[None, :]
 
-    ones_f = torch.ones((NX, NY, NZ), device=device, dtype=torch.float32)
-    src_pt = torch.zeros((NX, NY, NZ), device=device, dtype=torch.bool); src_pt[CX, CY, Z_DIAPH] = True
+    ones_f = torch.ones((nx, ny, nz), device=device, dtype=torch.float32)
+    src_pt = torch.zeros((nx, ny, nz), device=device, dtype=torch.bool); src_pt[cx, cy, z_diaph] = True
     ref_pt = sim_run(ones_f, src_pt, sponge_base)
     ref_spec = np.mean(np.abs(ref_pt), 0)
 
-    x_m = (np.arange(NX) - CX) * DX_MM
-    y_m = (np.arange(NY) - CY) * DX_MM
-    z_m = (np.arange(NZ) - Z_DIAPH) * DX_MM
+    x_m = (np.arange(nx) - cx) * DX_MM
+    y_m = (np.arange(ny) - cy) * DX_MM
+    z_m = (np.arange(nz) - z_diaph) * DX_MM
     XX, YY, ZZ = np.meshgrid(x_m, y_m, z_m, indexing="ij")
     rr = np.sqrt(XX ** 2 + YY ** 2)
 
@@ -199,20 +241,32 @@ def main():
     # Flat top at Z_MAX = 30.0 mm with radius R_MIC_MM (11.885 mm), flaring at 45 deg
     # downward to R_MAX = 28.0 mm, and extending down along mic body to Z_MIN = -24.0 mm.
     NR, NZ_C = 8, 10
-    R_MAX, Z_MIN, Z_MAX = 28.0, -24.0, 30.0
-    SIGMA_MAX = 0.30
+    R_MAX, Z_MIN, Z_MAX = sc.R_MAX_MM, sc.Z_MIN_MM, sc.Z_MAX_MM
+    SIGMA_MAX = sc.SIGMA_MAX
+
+    # Printed 2-perimeter PETG bore sleeve around the mic body (z in [Z_MIN, 0)).
+    # Starts at R_MIC_MM to avoid a sub-voxel (<0.4 mm) clearance slit on the FDTD grid.
+    if include_bore_sleeve:
+        solid_bore = (rr >= sc.R_MIC_MM) & (rr <= sc.R_BORE_OUT_MM) & (ZZ >= Z_MIN) & (ZZ < 0.0)
+    else:
+        solid_bore = np.zeros_like(solid_mic)
+    solid_foam_mic = solid_mic | solid_bore
+    air_foam = torch.from_numpy((~solid_foam_mic).astype(np.float32)).to(device).contiguous()
+
     r_outer = np.minimum(R_MAX, sc.R_MIC_MM + np.maximum(0.0, Z_MAX - ZZ))
-    in_env = torch.from_numpy((~solid_mic) & (ZZ >= Z_MIN) & (ZZ <= Z_MAX) & (rr <= r_outer)).to(device)
+    in_env = torch.from_numpy((~solid_foam_mic) & (ZZ >= Z_MIN) & (ZZ <= Z_MAX) & (rr <= r_outer)).to(device)
     rn = torch.from_numpy(((rr / R_MAX) * 2.0 - 1.0).astype(np.float32)).to(device)
     zn = torch.from_numpy((((ZZ - Z_MIN) / (Z_MAX - Z_MIN)) * 2.0 - 1.0).astype(np.float32)).to(device)
-    gp = torch.stack([zn, rn], dim=-1).view(1, NX * NY, NZ, 2)
+    gp = torch.stack([zn, rn], dim=-1).view(1, nx * ny, nz, 2)
+
+    print(f"Foam model: sigma_min={sigma_min:g}, sigma_max={SIGMA_MAX:g}, bore_sleeve={include_bore_sleeve}", flush=True)
 
     def eval_ctrl(ctrl):
-        ctrl = np.clip(ctrl, 0.0, SIGMA_MAX)
+        ctrl = np.clip(ctrl, sigma_min, SIGMA_MAX)
         c_t = torch.from_numpy(ctrl.astype(np.float32)).to(device).view(1, 1, NR, NZ_C)
-        samp = F.grid_sample(c_t, gp, mode="bilinear", align_corners=True).view(NX, NY, NZ)
+        samp = F.grid_sample(c_t, gp, mode="bilinear", align_corners=True).view(nx, ny, nz)
         foam = torch.where(in_env, samp, torch.zeros_like(samp))
-        res = sim_run(air_bare, src_t, (sponge_base + foam).contiguous()) / n_src
+        res = sim_run(air_foam, src_t, (sponge_base + foam).contiguous()) / n_src
         norm0 = np.mean(np.abs(res[:, 0])) / ref_spec[0]
         db = 20 * np.log10(np.abs(res) / (norm0 * ref_spec[None, :]) + 1e-12)
         obj, m = score_weighted(db, freqs)
@@ -222,20 +276,37 @@ def main():
     plot_path = os.path.join(ROOT, "figures", "overnight_foam_best.png")
     os.makedirs(os.path.dirname(ckpt_path), exist_ok=True)
     os.makedirs(os.path.dirname(plot_path), exist_ok=True)
+    if args.eval_only:
+        with open(ckpt_path) as f:
+            ck = json.load(f)
+        best_ctrl = np.array(ck["best_ctrl"])
+        best_obj, best_m, best_db, best_ctrl, foam_t = eval_ctrl(best_ctrl)
+        history = ck["history"]
+        save_progress_plot(
+            foam_t[:, cy, :].cpu().numpy().T,
+            solid_mic[:, cy, :].T,
+            solid_bore[:, cy, :].T,
+            in_env[:, cy, :].cpu().numpy().T,
+            x_m, z_m, freqs, thetas, bare_db, best_db, bare_m, best_m, history, plot_path,
+            sigma_min=sigma_min, cx=cx, z_diaph=z_diaph,
+        )
+        print(f"Eval-only: obj={best_obj:.3f} | {best_m} -> saved {plot_path}", flush=True)
+        return
     if args.resume and os.path.isfile(ckpt_path):
         with open(ckpt_path) as f:
             ck = json.load(f)
         best_ctrl = np.array(ck["best_ctrl"])
-        best_obj, best_m, best_db, _, _ = eval_ctrl(best_ctrl)
+        best_obj, best_m, best_db, best_ctrl, _ = eval_ctrl(best_ctrl)
         history = ck["history"]
         pop = [(best_obj, best_ctrl, best_m, best_db)]
         print(f"Resumed from {ckpt_path} at eval {len(history)}, best_obj={best_obj:.2f}", flush=True)
     else:
         history = []
         pop = []
-        # Initial seeds
+        # Initial seeds (seed 0 = uniform minimum-density support lattice)
+        seed_hi = min(SIGMA_MAX, max(0.12, sigma_min + 0.05))
         for i in range(min(8, args.max_evals)):
-            c = np.zeros((NR, NZ_C)) if i == 0 else rng.uniform(0.0, 0.12, size=(NR, NZ_C))
+            c = np.full((NR, NZ_C), sigma_min) if i == 0 else rng.uniform(sigma_min, seed_hi, size=(NR, NZ_C))
             obj, m, db, c, _ = eval_ctrl(c)
             pop.append((obj, c, m, db))
             pop.sort(key=lambda x: x[0])
@@ -276,12 +347,16 @@ def main():
         if eval_count % 25 == 0 or eval_count == args.max_evals:
             best_obj, best_ctrl, best_m, best_db = pop[0]
             _, _, _, _, foam_t = eval_ctrl(best_ctrl)
-            foam_2d = foam_t[:, CY, :].cpu().numpy().T
-            solid_2d = solid_mic[:, CY, :].T
-            save_progress_plot(foam_2d, solid_2d, x_m, z_m, freqs, thetas, bare_db, best_db, bare_m, best_m, history, plot_path)
+            foam_2d = foam_t[:, cy, :].cpu().numpy().T
+            solid_2d = solid_mic[:, cy, :].T
+            bore_2d = solid_bore[:, cy, :].T
+            env_2d = in_env[:, cy, :].cpu().numpy().T
+            save_progress_plot(foam_2d, solid_2d, bore_2d, env_2d, x_m, z_m, freqs, thetas, bare_db, best_db, bare_m, best_m, history, plot_path, sigma_min=sigma_min, cx=cx, z_diaph=z_diaph)
             with open(ckpt_path, "w") as f:
                 json.dump({
                     "evals": eval_count,
+                    "sigma_min": sigma_min,
+                    "include_bore_sleeve": include_bore_sleeve,
                     "best_obj": best_obj,
                     "best_metrics": best_m,
                     "best_ctrl": best_ctrl.tolist(),
@@ -290,9 +365,18 @@ def main():
 
     best_obj, best_ctrl, best_m, best_db = pop[0]
     _, _, _, _, foam_t = eval_ctrl(best_ctrl)
-    save_progress_plot(foam_t[:, CY, :].cpu().numpy().T, solid_mic[:, CY, :].T, x_m, z_m, freqs, thetas, bare_db, best_db, bare_m, best_m, history, plot_path)
+    env_2d = in_env[:, cy, :].cpu().numpy().T
+    save_progress_plot(foam_t[:, cy, :].cpu().numpy().T, solid_mic[:, cy, :].T, solid_bore[:, cy, :].T, env_2d, x_m, z_m, freqs, thetas, bare_db, best_db, bare_m, best_m, history, plot_path, sigma_min=sigma_min, cx=cx, z_diaph=z_diaph)
     with open(ckpt_path, "w") as f:
-        json.dump({"evals": eval_count, "best_obj": best_obj, "best_metrics": best_m, "best_ctrl": best_ctrl.tolist(), "history": history}, f, indent=2)
+        json.dump({
+            "evals": eval_count,
+            "sigma_min": sigma_min,
+            "include_bore_sleeve": include_bore_sleeve,
+            "best_obj": best_obj,
+            "best_metrics": best_m,
+            "best_ctrl": best_ctrl.tolist(),
+            "history": history,
+        }, f, indent=2)
     print(f"Done ({eval_count} evals in {(time.perf_counter()-t_start)/60:.1f} min). Best obj={best_obj:.3f}")
 
 
