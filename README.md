@@ -27,16 +27,32 @@ A bare 1" pressure microphone (`Type 4144`) exhibits $+8\text{--}9\,\mathrm{dB}$
 | [`results/overnight_foam_ckpt.json`](./results/overnight_foam_ckpt.json) | 10,250-evaluation optimization checkpoint & best $8 \times 10$ density grid |
 | [`output/bk_1in_overnight_mk3s_petg.gcode`](./output/bk_1in_overnight_mk3s_petg.gcode) | Ready-to-preview/print MK3S PETG G-code (`216` layers, `24.5 g`, `0` unsupported starts) |
 | [`figures/`](./figures/) | Optimization summary, cross-sections, wave animation, UA 0055 comparison, and G-code support profile |
+| [`LICENSE`](./LICENSE) | CC0 1.0 Universal public domain dedication |
+
+## Setup
+
+```sh
+pip install -r requirements.txt
+```
+
+`generate_gcode.py` runs on CPU using the saved checkpoint. `overnight_foam_opt.py`, `render_animation.py`, and `compare_ua0055.py` require a CUDA GPU (`torch` + `triton`).
 
 ## Usage
 
 ```sh
-# Regenerate MK3S PETG G-code from saved checkpoint:
+# Regenerate MK3S PETG G-code from saved checkpoint (CPU):
 python generate_gcode.py
 
-# Render wave-slice animation:
+# Render wave-slice animation (CUDA GPU):
 python render_animation.py
 
-# Resume or run a new GPU optimization:
+# Compare Bare 1" vs. B&K UA 0055 vs. Graded Foam (CUDA GPU):
+python compare_ua0055.py
+
+# Resume or run a new GPU optimization (CUDA GPU):
 python overnight_foam_opt.py --hours 8.0 --resume
 ```
+
+## License
+
+Dedicated to the public domain under [CC0 1.0 Universal](./LICENSE).
